@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     + (screenshots && !screen ? 1 : 0)
                 permissionItem.title = count == 0 ? "权限设置 · 已就绪" : "权限设置 · \(count) 项待设置"
             }.store(in: &subscriptions)
-        menu.addItem(withTitle: "上下文听写  Fn", action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: "上下文听写  Fn / 鼠标中键", action: #selector(toggle), keyEquivalent: "")
         menu.addItem(withTitle: "语音翻译  Fn ⇧", action: #selector(translate), keyEquivalent: "")
         menu.addItem(withTitle: "语音任务  Fn Space", action: #selector(ask), keyEquivalent: "")
         menu.addItem(withTitle: "历史记录", action: #selector(showHistory), keyEquivalent: "")
@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shortcut.onStatus = { [weak self] text in self?.model.shortcutStatus = text }
         shortcut.onLongPress = { [weak self] in
             guard let self, self.model.phase == .ready else { return }
-            self.model.status = "轻按 Fn 即可开始，再按一次结束，不用一直按住。"
+            self.model.status = "轻按 Fn 或鼠标中键即可开始，再按一次结束，不用一直按住。"
         }
         shortcut.onPasteLast = { [weak self] in self?.model.pasteLastResult() ?? false }
         if listenForShortcuts { shortcut.start() }

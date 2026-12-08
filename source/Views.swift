@@ -347,6 +347,8 @@ private struct HomePage: View {
                             Divider().overlay(LVTheme.border)
                             shortcut("交给 Agent", detail: "说出任务，查看进度与结果。", keys: ["Fn", "Space"], tint: LVTheme.keyMint)
                         }.padding(.horizontal, 18).padding(.vertical, 6).homeSurface()
+                        Text("鼠标中键也可代替 Fn，轻按开始，再按结束。")
+                            .font(.system(size: 12)).foregroundStyle(LVTheme.secondary)
                         ActivityHeatmap(history: library.history).padding(22).homeSurface()
                         TokenUsageCard(snapshot: usage.snapshot, error: usage.error)
                         recentRecords
@@ -400,7 +402,7 @@ private struct HomePage: View {
                 VStack(spacing: 14) {
                     Image(systemName: "text.bubble").font(.system(size: 28, weight: .light)).foregroundStyle(LVTheme.accent)
                     Text("你的想法，从这里留下").font(.system(size: 13, weight: .medium))
-                    Text("轻按 Fn，开始第一次输入。")
+                    Text("轻按 Fn 或鼠标中键，开始第一次输入。")
                         .font(.system(size: 12)).foregroundStyle(LVTheme.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 48)
             } else {
@@ -1233,6 +1235,9 @@ struct SettingsPage: View {
             shortcutRow("上下文听写", detail: "轻按 Fn 开始，参考当前输入框与窗口；再按 Fn 结束。", keys: ["Fn"])
             shortcutRow("翻译", detail: "按下 Fn＋Shift，开始语音翻译；再按 Fn 结束。", keys: ["Fn", "Shift"])
             shortcutRow("Agent", detail: "按住 Fn，再按空格说任务；再按 Fn 提交。", keys: ["Fn", "Space"])
+            Text("鼠标中键也可代替 Fn，包括 Shift 和空格组合。轻按开始，再按结束；滚轮滚动不受影响。按住 Command、Control 或 Option 点击中键可保留原操作。")
+                .font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(3).padding(.top, 8)
+                .fixedSize(horizontal: false, vertical: true)
             Text("固定快捷键 · 暂不支持编辑").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 8)
         }
     }

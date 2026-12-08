@@ -25,6 +25,9 @@ struct FnGesture {
         ignoredLongPress = true
         return true
     }
+    mutating func cancelPendingPress() {
+        armed = false; timedOutLoneFn = false
+    }
     private mutating func finishIfReleased(now: TimeInterval) -> Bool {
         guard active, !down, !suppressSpace, !(pendingMode == .translate && shiftDown) else { return false }
         ignoredLongPress = armed && pendingMode == .dictate && now >= pressedAt + 0.6
@@ -98,6 +101,60 @@ struct FnGesture {
     }
 }
 
+// Treat Fn and the middle button as one logical key, including overlapping presses.
+// Keep mouse capture until release so a shortcut cannot also open a browser tab.
+struct FnInputRouter {
+    struct Event {
+        let type: CGEventType
+        let key: Int64
+        let flags: CGEventFlags
+    }
+    struct Result {
+        var event: Event?
+        var suppress = false
+        var cancelPending = false
+    }
+    private var physicalFnDown = false
+    private var middleDown = false
+    private var middleOrigin = CGPoint.zero
+
+    mutating func consume(type: CGEventType, key: Int64 = 0, flags: CGEventFlags = [],
+                          button: Int64 = 0, location: CGPoint = .zero,
+                          isOwnEvent: Bool = false) -> Result {
+        let wasDown = physicalFnDown || middleDown
+        if type == .otherMouseDown || type == .otherMouseUp || type == .otherMouseDragged {
+            guard button == 2, !isOwnEvent else { return Result() }
+            if type == .otherMouseDown {
+                guard !middleDown else { return Result(suppress: true) }
+                guard flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty else { return Result() }
+                middleDown = true; middleOrigin = location
+            } else {
+                guard middleDown else { return Result() }
+                let dragged = hypot(location.x - middleOrigin.x, location.y - middleOrigin.y) >= 6
+                if type == .otherMouseDragged { return Result(suppress: true, cancelPending: dragged) }
+                middleDown = false
+                var result = transition(from: wasDown, flags: flags, suppress: true)
+                result.cancelPending = dragged
+                return result
+            }
+            return transition(from: wasDown, flags: flags, suppress: true)
+        }
+        guard type == .flagsChanged || type == .keyDown || type == .keyUp else { return Result() }
+        if type == .flagsChanged, key == 63 {
+            physicalFnDown = flags.contains(.maskSecondaryFn)
+            return transition(from: wasDown, flags: flags, suppress: middleDown)
+        }
+        return Result(event: Event(type: type, key: key, flags: middleDown ? flags.union(.maskSecondaryFn) : flags))
+    }
+
+    private func transition(from wasDown: Bool, flags: CGEventFlags, suppress: Bool) -> Result {
+        let down = physicalFnDown || middleDown
+        guard down != wasDown else { return Result(suppress: suppress) }
+        let normalized = down ? flags.union(.maskSecondaryFn) : flags.subtracting(.maskSecondaryFn)
+        return Result(event: Event(type: .flagsChanged, key: 63, flags: normalized), suppress: suppress)
+    }
+}
+
 struct PasteLastGesture {
     private var keyIsDown = false
     private var suppressUntilRelease = false
@@ -133,6 +190,7 @@ final class FnShortcut {
     var onStatus: ((String) -> Void)?
     var isRecording: (() -> Bool)?
     private var gesture = FnGesture()
+    private var input = FnInputRouter()
     private var pasteGesture = PasteLastGesture()
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -142,7 +200,7 @@ final class FnShortcut {
     private var trusted = false
 
     func start() {
-        local = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
+        local = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp, .otherMouseDown, .otherMouseUp, .otherMouseDragged]) { [weak self] event in
             guard let self, self.tap == nil, let cg = event.cgEvent else { return event }
             return self.handle(cg.type, cg) ? nil : event
         }
@@ -159,12 +217,12 @@ final class FnShortcut {
         guard allowed else {
             if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap); self.tap = nil }
             if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes); self.source = nil }
-            onStatus?("跨应用使用 Fn 需要辅助功能权限。窗口按钮可直接录音。")
+            onStatus?("跨应用使用 Fn 或鼠标中键需要辅助功能权限。窗口按钮可直接录音。")
             return
         }
         guard tap == nil else { return }
         resetGestures()
-        let mask = [CGEventType.flagsChanged, .keyDown, .keyUp].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        let mask = [CGEventType.flagsChanged, .keyDown, .keyUp, .otherMouseDown, .otherMouseUp, .otherMouseDragged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: mask, callback: { _, type, event, info in
                 guard let info else { return Unmanaged.passUnretained(event) }
@@ -182,8 +240,8 @@ final class FnShortcut {
             source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
-            onStatus?("Fn 已就绪 · 轻按开始，再按结束")
-        } else { onStatus?("Fn 监听尚未启动，请检查辅助功能权限后重新打开应用。") }
+            onStatus?("Fn / 鼠标中键已就绪 · 轻按开始，再按结束")
+        } else { onStatus?("快捷键监听尚未启动，请检查辅助功能权限后重新打开应用。") }
     }
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let key = event.getIntegerValueField(.keyboardEventKeycode)
@@ -193,15 +251,20 @@ final class FnShortcut {
                                 isOwnEvent: ownEvent, perform: { onPasteLast?() == true }) { return true }
         if type == .keyDown, event.getIntegerValueField(.keyboardEventKeycode) == 53,
            event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty,
-           onCancel?() == true { resetGestures(); return true }
-        let action = gesture.consume(type: type, key: key, flags: event.flags, isRecording: isRecording?() == true)
+           onCancel?() == true { resetGestures(preserveInput: true); return true }
+        let routed = input.consume(type: type, key: key, flags: event.flags,
+                                   button: event.getIntegerValueField(.mouseEventButtonNumber),
+                                   location: event.location, isOwnEvent: ownEvent)
+        if routed.cancelPending { gesture.cancelPendingPress() }
+        guard let next = routed.event else { scheduleLongPressHint(); return routed.suppress }
+        let action = gesture.consume(type: next.type, key: next.key, flags: next.flags, isRecording: isRecording?() == true)
         scheduleLongPressHint()
         if gesture.ignoredLongPress { onLongPress?() }
         if action.trigger {
             if let mode = gesture.triggeredMode, let onMode { onMode(mode) }
             else { onToggle?() }
         }
-        return action.suppress
+        return routed.suppress || action.suppress
     }
     private func scheduleLongPressHint() {
         longPressTimer?.invalidate(); longPressTimer = nil
@@ -217,9 +280,10 @@ final class FnShortcut {
         longPressTimer = scheduled
         RunLoop.main.add(scheduled, forMode: .common)
     }
-    private func resetGestures() {
+    private func resetGestures(preserveInput: Bool = false) {
         longPressTimer?.invalidate(); longPressTimer = nil
         gesture = FnGesture(); pasteGesture = PasteLastGesture()
+        if !preserveInput { input = FnInputRouter() }
     }
     func stop() {
         timer?.invalidate()

@@ -4,6 +4,7 @@ import ApplicationServices
 @main
 struct CoreTests {
     static func main() throws {
+        testMiddleButton()
         let fn: CGEventFlags = .maskSecondaryFn
         let leftShift = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x2)
         let rightShift = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x4)
@@ -210,7 +211,99 @@ struct CoreTests {
             do { _ = try Gateway.parseAnswer(malformed, hasSelection: true); fatalError("Expected invalid assistant response") }
             catch { }
         }
-        print("PASS: Fn sequences, hold timer, immediate stop, chord suppression, paste-repeat suppression, synthetic-event passthrough and safe assistant-response parsing")
+        print("PASS: Fn and middle-button sequences, hold timer, immediate stop, chord suppression, paste-repeat suppression, synthetic-event passthrough and safe assistant-response parsing")
+    }
+
+    struct ShortcutHarness {
+        var input = FnInputRouter()
+        var gesture = FnGesture()
+        var modes: [InputMode] = []
+        mutating func send(_ type: CGEventType, key: Int64 = 0, flags: CGEventFlags = [],
+                           button: Int64 = 2, point: CGPoint = .zero, own: Bool = false,
+                           now: TimeInterval = 10, recording: Bool = false) -> Bool {
+            let routed = input.consume(type: type, key: key, flags: flags, button: button,
+                                       location: point, isOwnEvent: own)
+            if routed.cancelPending { gesture.cancelPendingPress() }
+            guard let event = routed.event else { return routed.suppress }
+            let action = gesture.consume(type: event.type, key: event.key, flags: event.flags,
+                                         now: now, isRecording: recording)
+            if action.trigger, let mode = gesture.triggeredMode { modes.append(mode) }
+            return routed.suppress || action.suppress
+        }
+    }
+
+    static func testMiddleButton() {
+        var h = ShortcutHarness()
+        check(h.send(.otherMouseDown) && h.modes.isEmpty, "middle press is captured and waits for release")
+        check(h.send(.otherMouseUp, now: 10.1) && h.modes == [.context], "middle click starts context dictation")
+        check(h.send(.otherMouseDown, now: 11, recording: true) && h.modes.count == 2, "middle press stops recording immediately")
+        _ = h.send(.otherMouseUp, now: 11.1)
+        check(h.modes.count == 2, "middle release after stop cannot restart recording")
+
+        h = ShortcutHarness()
+        _ = h.send(.otherMouseDown)
+        _ = h.send(.otherMouseDown)
+        _ = h.send(.otherMouseUp, now: 10.1)
+        _ = h.send(.otherMouseUp, now: 10.2)
+        check(h.modes == [.context], "duplicate middle events toggle only once")
+        h = ShortcutHarness()
+        _ = h.send(.otherMouseDown)
+        _ = h.send(.otherMouseUp, now: 10.7)
+        check(h.modes.isEmpty && h.gesture.ignoredLongPress, "middle long hold matches Fn")
+        for deliveredDrag in [false, true] {
+            h = ShortcutHarness()
+            _ = h.send(.otherMouseDown)
+            if deliveredDrag { check(h.send(.otherMouseDragged, point: CGPoint(x: 10, y: 0)), "captured drag stays suppressed") }
+            _ = h.send(.otherMouseUp, point: CGPoint(x: 10, y: 0), now: 10.1)
+            check(h.modes.isEmpty, "dragged middle click cannot start recording")
+        }
+        for shiftFirst in [false, true] {
+            h = ShortcutHarness()
+            if shiftFirst { _ = h.send(.flagsChanged, key: 56, flags: .maskShift) }
+            _ = h.send(.otherMouseDown, flags: shiftFirst ? .maskShift : [])
+            if !shiftFirst { _ = h.send(.flagsChanged, key: 56, flags: .maskShift) }
+            _ = h.send(.otherMouseUp, flags: .maskShift, now: 10.1)
+            _ = h.send(.flagsChanged, key: 56, now: 10.2)
+            check(h.modes == [.translate], "middle and Shift translate in either order")
+        }
+        h = ShortcutHarness()
+        _ = h.send(.otherMouseDown)
+        check(h.send(.keyDown, key: 49, now: 10.1) && h.modes == [.ask], "middle Space starts Agent and suppresses Space")
+        _ = h.send(.otherMouseUp, now: 10.2)
+        check(h.send(.keyUp, key: 49, now: 10.3) && h.modes == [.ask], "middle Space releases cannot toggle twice")
+
+        for middleFirst in [false, true] {
+            h = ShortcutHarness()
+            if middleFirst {
+                _ = h.send(.otherMouseDown)
+                _ = h.send(.flagsChanged, key: 63, flags: .maskSecondaryFn)
+                _ = h.send(.otherMouseUp, flags: .maskSecondaryFn, now: 10.1)
+            } else {
+                _ = h.send(.flagsChanged, key: 63, flags: .maskSecondaryFn)
+                _ = h.send(.otherMouseDown, flags: .maskSecondaryFn)
+                _ = h.send(.flagsChanged, key: 63, now: 10.1)
+            }
+            check(h.modes.isEmpty, "overlapping Fn and middle wait for the final release")
+            if middleFirst { _ = h.send(.flagsChanged, key: 63, now: 10.2) }
+            else { _ = h.send(.otherMouseUp, now: 10.2) }
+            check(h.modes == [.context], "overlapping Fn and middle count as one gesture")
+        }
+        h = ShortcutHarness()
+        _ = h.send(.otherMouseDown)
+        h.gesture = FnGesture() // Escape cancels the task, preserving captured physical input.
+        check(h.send(.otherMouseUp, now: 10.1) && h.modes.isEmpty, "cancelled middle release stays captured without restarting")
+        for modifier: CGEventFlags in [.maskCommand, .maskControl, .maskAlternate] {
+            h = ShortcutHarness()
+            check(!h.send(.otherMouseDown, flags: modifier) && !h.send(.otherMouseUp, flags: modifier), "unrelated modified middle clicks pass through")
+            check(h.modes.isEmpty, "unrelated modifiers do not toggle voice")
+        }
+        h = ShortcutHarness()
+        for type: CGEventType in [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel] {
+            check(!h.send(type), "ordinary mouse and wheel events pass through")
+        }
+        check(!h.send(.otherMouseDown, button: 3) && !h.send(.otherMouseUp, button: 3), "side buttons pass through")
+        check(!h.send(.otherMouseDown, own: true) && !h.send(.otherMouseUp, own: true), "Agent-generated middle clicks cannot trigger voice")
+        check(h.modes.isEmpty, "unrelated mouse events never toggle voice")
     }
 
     static func tryResult(_ input: String, selection: Bool) -> Gateway.Answer? {

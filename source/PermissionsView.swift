@@ -67,7 +67,7 @@ struct PermissionChecklist: View {
             permissionRow("辅助功能", symbol: "keyboard", badge: "跨应用输入",
                           state: preferences.accessibilityAllowed ? "已允许" : "尚未允许",
                           allowed: preferences.accessibilityAllowed,
-                          detail: "用于全局 Fn 快捷键、读取当前输入框或选中文字，以及把结果写回光标位置。开启个人记忆后，还会在听写结束的 30 秒内观察原输入框的纠正。未授权时可用窗口按钮录音并手动复制。",
+                          detail: "用于全局 Fn 和鼠标中键快捷操作、读取当前输入框或选中文字，以及把结果写回光标位置。开启个人记忆后，还会在听写结束的 30 秒内观察原输入框的纠正。未授权时可用窗口按钮录音并手动复制。",
                           guidance: "点击前往授权，在辅助功能列表中开启 Hello。若列表没有 Hello，点击“＋”添加“应用程序”里的 Hello.app。",
                           actionTitle: preferences.accessibilityAllowed ? "打开设置" : "前往授权") {
                 if preferences.accessibilityAllowed { preferences.openPrivacySettings(for: .accessibility) }
