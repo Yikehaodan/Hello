@@ -213,7 +213,7 @@ final class AppPreferences: ObservableObject {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: pollInterval) }
                 catch { return }
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.refreshPermissions()
             }
         }
